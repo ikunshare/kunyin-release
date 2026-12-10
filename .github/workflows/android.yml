@@ -1,0 +1,466 @@
+name: Android Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "源码分支 / Tag / Commit（默认 main）"
+        required: false
+        default: "main"
+        type: string
+      variant:
+        description: "构建类型（release 启用 amice 加固与正式签名）"
+        required: false
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      publish_release:
+        description: "发布到 GitHub Releases"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "强制标记为预发布（未勾选则按版本号自动判断）"
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: "自定义更新说明（留空自动从 LOG.md 或提交记录生成）"
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        default: "main"
+        type: string
+      variant:
+        required: false
+        default: "release"
+        type: string
+      publish_release:
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "android-v*"
+  repository_dispatch:
+    types:
+      - release-android
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}-${{ inputs.ref || github.event.client_payload.ref || 'default' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # 钉住 noble：amice 用的 LLVM 22 来自 apt.llvm.org/noble
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Resolve inputs & validate secrets
+        id: meta
+        env:
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_STORE_FILE_BASE64 }}
+          KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_VARIANT: ${{ inputs.variant }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          DISPATCH_REF: ${{ github.event.client_payload.ref }}
+          DISPATCH_VARIANT: ${{ github.event.client_payload.variant }}
+          DISPATCH_PUBLISH: ${{ github.event.client_payload.publish_release }}
+          DISPATCH_PRERELEASE: ${{ github.event.client_payload.prerelease }}
+          DISPATCH_NOTES: ${{ github.event.client_payload.release_notes }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SOURCE_REPO_TOKEN:-}" ]; then
+            echo "::error::缺少 Secret: SOURCE_REPO_TOKEN（需要拥有 ikunshare/kunyin 读取权限的 PAT）"
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            VARIANT="release"
+            PUBLISH_RELEASE="true"
+            FORCE_PRERELEASE="false"
+            CANDIDATE_TAG="v${REF_NAME#android-v}"
+            if git ls-remote --tags --exit-code "https://x-access-token:${SOURCE_REPO_TOKEN}@github.com/ikunshare/kunyin.git" "refs/tags/${CANDIDATE_TAG}" >/dev/null 2>&1; then
+              SOURCE_REF="$CANDIDATE_TAG"
+            else
+              echo "提示：私有仓 ikunshare/kunyin 未找到标签 ${CANDIDATE_TAG}，自动回落使用 main 分支"
+              SOURCE_REF="main"
+            fi
+            CUSTOM_NOTES=""
+          elif [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            SOURCE_REF="${DISPATCH_REF:-main}"
+            VARIANT="${DISPATCH_VARIANT:-release}"
+            PUBLISH_RELEASE="${DISPATCH_PUBLISH:-true}"
+            FORCE_PRERELEASE="${DISPATCH_PRERELEASE:-false}"
+            CUSTOM_NOTES="${DISPATCH_NOTES:-}"
+          else
+            SOURCE_REF="${INPUT_REF:-main}"
+            VARIANT="${INPUT_VARIANT:-release}"
+            PUBLISH_RELEASE="${INPUT_PUBLISH:-true}"
+            FORCE_PRERELEASE="${INPUT_PRERELEASE:-false}"
+            CUSTOM_NOTES="${INPUT_NOTES:-}"
+          fi
+
+          if [ "$VARIANT" != "release" ] && [ "$VARIANT" != "debug" ]; then
+            echo "::error::不支持的 variant: ${VARIANT}（仅支持 release / debug）"
+            exit 1
+          fi
+
+          if [ "$VARIANT" = "release" ] && [ "$PUBLISH_RELEASE" = "true" ]; then
+            if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_KEY_ALIAS:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEYSTORE_KEY_PASSWORD:-}" ]; then
+              echo "::error::发布 Android Release 缺少签名 Secrets（KEYSTORE_STORE_FILE_BASE64 / KEYSTORE_KEY_ALIAS / KEYSTORE_PASSWORD / KEYSTORE_KEY_PASSWORD）"
+              exit 1
+            fi
+          fi
+
+          if [ "$VARIANT" = "release" ]; then
+            TASK="assembleRelease"
+            APK_PATH="app/build/outputs/apk/release"
+          else
+            TASK="assembleDebug"
+            APK_PATH="app/build/outputs/apk/debug"
+          fi
+
+          echo "source_ref=${SOURCE_REF}" >> "$GITHUB_OUTPUT"
+          echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
+          echo "task=${TASK}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${PUBLISH_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "force_prerelease=${FORCE_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "custom_notes<<__KUNYIN_EOF__"
+            printf '%s\n' "$CUSTOM_NOTES"
+            echo "__KUNYIN_EOF__"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release helper scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
+      - name: Stage release notes script
+        run: |
+          cp .github/scripts/generate-release-notes.mjs "$RUNNER_TEMP/generate-release-notes.mjs"
+
+      - name: Checkout private source (ikunshare/kunyin)
+        uses: actions/checkout@v4
+        with:
+          repository: ikunshare/kunyin
+          ref: ${{ steps.meta.outputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          fetch-depth: 0
+          clean: true
+          submodules: true
+
+      - name: Read Android version & release metadata
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          VARIANT: ${{ steps.meta.outputs.variant }}
+          FORCE_PRERELEASE: ${{ steps.meta.outputs.force_prerelease }}
+        run: |
+          set -euo pipefail
+          RAW_VER=$(grep -E '^var verName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/' | tr -d '\r')
+          VER_CODE=$(grep -E '^var verCode' app/build.gradle.kts | sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/' | tr -d '\r')
+          VERSION_NORM="${RAW_VER#v}"
+          VERSION_NORM="${VERSION_NORM#V}"
+          if [ -z "$VERSION_NORM" ]; then
+            echo "::error::无法从 app/build.gradle.kts 解析 verName"
+            exit 1
+          fi
+
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          if [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="$REF_NAME"
+            TAG_VER="${REF_NAME#android-v}"
+            TAG_VER="${TAG_VER#v}"
+            TAG_VER="${TAG_VER#V}"
+            DISPLAY_VER="${TAG_VER:-$VERSION_NORM}"
+          else
+            RELEASE_TAG="android-v${VERSION_NORM}"
+            DISPLAY_VER="$VERSION_NORM"
+          fi
+
+          RELEASE_TITLE="Android - v${DISPLAY_VER}"
+          if [ "$VARIANT" = "debug" ]; then
+            RELEASE_TAG="${RELEASE_TAG}-debug"
+            RELEASE_TITLE="${RELEASE_TITLE} (Debug)"
+          fi
+
+          IS_PRERELEASE="false"
+          if [ "$FORCE_PRERELEASE" = "true" ] || [ "$VARIANT" = "debug" ]; then
+            IS_PRERELEASE="true"
+          elif printf '%s' "$DISPLAY_VER" | grep -qiE '(-|alpha|beta|rc|β)'; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "version=${DISPLAY_VER}" >> "$GITHUB_OUTPUT"
+          echo "source_version=${VERSION_NORM}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+          echo "构建目标: ${RELEASE_TITLE} (tag: ${RELEASE_TAG}, sha: ${SHORT_SHA}, prerelease: ${IS_PRERELEASE})"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "microsoft"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: gradle-android-
+
+      - name: Install Android platform, NDK & CMake
+        run: sdkmanager "platforms;android-37.2" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Set up Rust toolchain for native modules
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      # ---- fuqiuluo/amice 加固：仅 release 变体 ----
+      # 走 bitcode + opt -load-pass-plugin 路线（与 build-proto-amice-wsl.sh 一致），
+      # 产物落在 app/src/main/rust/prebuilt-proto/<abi>/libkunyin_proto.a，
+      # CMake 配置期 glob 到就直接链接，无需再设 AMICE_PLUGIN_PATH。
+      - name: Install LLVM 22 (amice host tools)
+        if: steps.meta.outputs.variant == 'release'
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y llvm-22
+          opt-22 --version | head -n 2
+
+      - name: Install rustc 1.97.1 (LLVM 22)
+        if: steps.meta.outputs.variant == 'release'
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal \
+            --target aarch64-linux-android \
+            --target armv7-linux-androideabi
+          rustc +1.97.1 -vV | grep -E '^(release|LLVM version)'
+
+      - name: Fetch amice plugin (pinned + digest)
+        if: steps.meta.outputs.variant == 'release'
+        run: |
+          mkdir -p /tmp/amice
+          curl -fsSL -o /tmp/amice/libamice.so \
+            https://github.com/fuqiuluo/amice/releases/download/v0.1.6-beta.2/libamice-llvm22-linux-x86_64.so
+          echo "38e5abc67eee50acdd2a93f5f728ee56467b22822c50fcb83f2a619c90406a40  /tmp/amice/libamice.so" | sha256sum -c -
+
+      - name: Build amice-hardened kunyin-proto
+        if: steps.meta.outputs.variant == 'release'
+        timeout-minutes: 40
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang"
+          bash app/src/main/rust/build-proto-amice-wsl.sh
+        env:
+          AMICE_PLUGIN_PATH: /tmp/amice/libamice.so
+          KUNYIN_AMICE_TOOLCHAIN: "1.97.1"
+          KUNYIN_AMICE_LLVM_VER: "22"
+          KUNYIN_APP_KEY_VER: ${{ secrets.KUNYIN_APP_KEY_VER || vars.KUNYIN_APP_KEY_VER || '1' }}
+          KUNYIN_APP_SERVER_PUB: ${{ secrets.KUNYIN_APP_SERVER_PUB }}
+          KUNYIN_APP_PROOF_SECRET: ${{ secrets.KUNYIN_APP_PROOF_SECRET }}
+          KUNYIN_APP_CERT_SHA256: ${{ secrets.KUNYIN_APP_CERT_SHA256 }}
+
+      - name: Upload amice prebuilt proto
+        if: steps.meta.outputs.variant == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kunyin-proto-amice-${{ steps.version.outputs.short_sha }}
+          path: app/src/main/rust/prebuilt-proto/**/libkunyin_proto.a
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build APK
+        run: |
+          SIGN_ARGS=()
+          STORE_FILE="${KEYSTORE_STORE_FILE:-release-keystore.jks}"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$STORE_FILE"
+            SIGN_ARGS=(
+              "-PKEYSTORE_STORE_FILE=$STORE_FILE"
+              "-PKEYSTORE_KEY_ALIAS=$KEYSTORE_KEY_ALIAS"
+              "-PKEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              "-PKEYSTORE_KEY_PASSWORD=$KEYSTORE_KEY_PASSWORD"
+            )
+          fi
+          ./gradlew :app:testDebugUnitTest ${{ steps.meta.outputs.task }} --no-daemon "${SIGN_ARGS[@]}"
+          rm -f "$STORE_FILE"
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          OLLVM_ENABLED: ${{ env.OLLVM_ENABLED }}
+          KUNYIN_APP_KEY_VER: ${{ secrets.KUNYIN_APP_KEY_VER || vars.KUNYIN_APP_KEY_VER || '1' }}
+          KUNYIN_APP_SERVER_PUB: ${{ secrets.KUNYIN_APP_SERVER_PUB }}
+          KUNYIN_APP_PROOF_SECRET: ${{ secrets.KUNYIN_APP_PROOF_SECRET }}
+          KUNYIN_APP_CERT_SHA256: ${{ secrets.KUNYIN_APP_CERT_SHA256 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_STORE_FILE_BASE64 }}
+          KEYSTORE_STORE_FILE: ${{ secrets.KEYSTORE_STORE_FILE }}
+          KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+
+      # amice 未生效时 libProtoJni.so 会残留明文协议特征，这里直接判失败而不是静默发版
+      - name: Verify amice obfuscation
+        if: steps.meta.outputs.variant == 'release'
+        run: |
+          tmp="$(mktemp -d)"
+          for apk in ${{ steps.meta.outputs.apk_path }}/*.apk; do
+            for abi in arm64-v8a armeabi-v7a; do
+              unzip -q -o "$apk" "lib/$abi/libProtoJni.so" -d "$tmp/$abi"
+              so="$tmp/$abi/lib/$abi/libProtoJni.so"
+              if [ ! -f "$so" ]; then
+                echo "::error::$(basename "$apk") 缺少 lib/$abi/libProtoJni.so"
+                exit 1
+              fi
+              if strings -a "$so" | grep -Fq "ikun-proof-v1"; then
+                echo "::error::$(basename "$apk") lib/$abi/libProtoJni.so 仍含明文特征 ikun-proof-v1，amice 未生效"
+                exit 1
+              fi
+              echo "OK: $(basename "$apk") lib/$abi/libProtoJni.so ($(du -h "$so" | cut -f1))"
+            done
+          done
+
+      - name: Collect & rename APK assets
+        run: |
+          set -euo pipefail
+          ASSETS_DIR="$RUNNER_TEMP/release-assets"
+          rm -rf "$ASSETS_DIR"
+          mkdir -p "$ASSETS_DIR"
+
+          BUILD_TYPE="${{ steps.meta.outputs.variant }}"
+          VERSION_NAME="${{ steps.version.outputs.version }}"
+          GIT_HASH="${{ steps.version.outputs.short_sha }}"
+
+          cd "${{ steps.meta.outputs.apk_path }}"
+          shopt -s nullglob
+          apks=(*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::未找到生成的 APK 文件"
+            exit 1
+          fi
+
+          idx=0
+          for apk in "${apks[@]}"; do
+            idx=$((idx + 1))
+            if [ "${#apks[@]}" -eq 1 ]; then
+              target_name="kunyin-${BUILD_TYPE}_${VERSION_NAME}_${GIT_HASH}.apk"
+            else
+              target_name="kunyin-${BUILD_TYPE}_${VERSION_NAME}_${GIT_HASH}_${idx}.apk"
+            fi
+            mv "$apk" "$target_name"
+            cp "$target_name" "$ASSETS_DIR/$target_name"
+          done
+          ls -lh "$ASSETS_DIR"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kunyin-android-${{ steps.meta.outputs.variant }}-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/release-assets/*.apk
+          retention-days: 30
+        continue-on-error: true
+
+      - name: Generate release notes
+        if: steps.meta.outputs.publish_release == 'true'
+        env:
+          CUSTOM_RELEASE_NOTES: ${{ steps.meta.outputs.custom_notes }}
+        run: |
+          node "$RUNNER_TEMP/generate-release-notes.mjs" \
+            --mode render \
+            --platform android \
+            --version "${{ steps.version.outputs.version }}" \
+            --version-code "${{ steps.version.outputs.version_code }}" \
+            --variant "${{ steps.meta.outputs.variant }}" \
+            --source-dir "$GITHUB_WORKSPACE" \
+            --source-ref "${{ steps.meta.outputs.source_ref }}" \
+            --source-sha "${{ steps.version.outputs.short_sha }}" \
+            --assets-dir "$RUNNER_TEMP/release-assets" \
+            --out "$RUNNER_TEMP/release_notes.md"
+          cat "$RUNNER_TEMP/release_notes.md"
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.release_tag }}"
+          TITLE="${{ steps.version.outputs.release_title }}"
+          IS_PRE="${{ steps.version.outputs.is_prerelease }}"
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release ${TAG} 已存在，更新资产与详情..."
+            gh release upload "$TAG" "$RUNNER_TEMP/release-assets"/* \
+              --repo "${{ github.repository }}" \
+              --clobber
+            PRE_FLAG="--prerelease=false"
+            if [ "$IS_PRE" = "true" ]; then
+              PRE_FLAG="--prerelease"
+            fi
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE" \
+              "$PRE_FLAG"
+          else
+            CREATE_ARGS=(
+              "$TAG"
+              "$RUNNER_TEMP/release-assets"/*
+              --repo "${{ github.repository }}"
+              --target "${{ github.sha }}"
+              --title "$TITLE"
+              --notes-file "$NOTES_FILE"
+            )
+            if [ "$IS_PRE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi

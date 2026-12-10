@@ -1,0 +1,596 @@
+name: Desktop Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "源码分支 / Tag / Commit（默认 main）"
+        required: false
+        default: "main"
+        type: string
+      platforms:
+        description: "目标构建平台"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+      publish_release:
+        description: "发布到 GitHub Releases"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "强制标记为预发布（未勾选则按版本号自动判断）"
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: "自定义更新说明（留空自动从 CHANGELOG.md 或提交记录生成）"
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        default: "main"
+        type: string
+      platforms:
+        required: false
+        default: "all"
+        type: string
+      publish_release:
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "desktop-v*"
+  repository_dispatch:
+    types:
+      - release-desktop
+
+# GITHUB_TOKEN 需要 contents:write 才能创建或更新 Release 并上传资产
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}-${{ inputs.ref || github.event.client_payload.ref || 'default' }}
+  cancel-in-progress: false
+
+env:
+  # fuqiuluo/amice 预编译插件的 release tag 与目标 LLVM 主版本
+  # （须与 native/kunyin-proto/amice.toml 及 scripts/build-proto-native.mjs 的默认值一致）
+  AMICE_TAG: v0.1.6-beta.2
+  AMICE_LLVM_VER: "22"
+
+jobs:
+  # 解析版本与构建矩阵，固定 source_sha，并提取真实更新日志
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      source_ref: ${{ steps.source-meta.outputs.source_ref }}
+      source_sha: ${{ steps.source-meta.outputs.source_sha }}
+      short_sha: ${{ steps.source-meta.outputs.short_sha }}
+      version: ${{ steps.source-meta.outputs.version }}
+      release_tag: ${{ steps.source-meta.outputs.release_tag }}
+      release_title: ${{ steps.source-meta.outputs.release_title }}
+      is_prerelease: ${{ steps.source-meta.outputs.is_prerelease }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+      matrix_os: ${{ steps.meta.outputs.matrix_os }}
+      include_windows: ${{ steps.meta.outputs.include_windows }}
+
+    steps:
+      - name: Resolve inputs & validate secrets
+        id: meta
+        env:
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          DISPATCH_REF: ${{ github.event.client_payload.ref }}
+          DISPATCH_PLATFORMS: ${{ github.event.client_payload.platforms }}
+          DISPATCH_PUBLISH: ${{ github.event.client_payload.publish_release }}
+          DISPATCH_PRERELEASE: ${{ github.event.client_payload.prerelease }}
+          DISPATCH_NOTES: ${{ github.event.client_payload.release_notes }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SOURCE_REPO_TOKEN:-}" ]; then
+            echo "::error::缺少 Secret: SOURCE_REPO_TOKEN（需要拥有 ikunshare/kunyin-desktop 读取权限的 PAT）"
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            PLATFORMS="all"
+            PUBLISH_RELEASE="true"
+            FORCE_PRERELEASE="false"
+            CANDIDATE_TAG="v${REF_NAME#desktop-v}"
+            if git ls-remote --tags --exit-code "https://x-access-token:${SOURCE_REPO_TOKEN}@github.com/ikunshare/kunyin-desktop.git" "refs/tags/${CANDIDATE_TAG}" >/dev/null 2>&1; then
+              SOURCE_REF="$CANDIDATE_TAG"
+            else
+              echo "提示：私有仓 ikunshare/kunyin-desktop 未找到标签 ${CANDIDATE_TAG}，自动回落使用 main 分支"
+              SOURCE_REF="main"
+            fi
+            CUSTOM_NOTES=""
+          elif [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            SOURCE_REF="${DISPATCH_REF:-main}"
+            PLATFORMS="${DISPATCH_PLATFORMS:-all}"
+            PUBLISH_RELEASE="${DISPATCH_PUBLISH:-true}"
+            FORCE_PRERELEASE="${DISPATCH_PRERELEASE:-false}"
+            CUSTOM_NOTES="${DISPATCH_NOTES:-}"
+          else
+            SOURCE_REF="${INPUT_REF:-main}"
+            PLATFORMS="${INPUT_PLATFORMS:-all}"
+            PUBLISH_RELEASE="${INPUT_PUBLISH:-true}"
+            FORCE_PRERELEASE="${INPUT_PRERELEASE:-false}"
+            CUSTOM_NOTES="${INPUT_NOTES:-}"
+          fi
+
+          case "$PLATFORMS" in
+            all)
+              MATRIX_OS='["windows-latest","macos-latest","ubuntu-latest"]'
+              INCLUDE_WIN="true"
+              ;;
+            windows)
+              MATRIX_OS='["windows-latest"]'
+              INCLUDE_WIN="true"
+              ;;
+            macos)
+              MATRIX_OS='["macos-latest"]'
+              INCLUDE_WIN="false"
+              ;;
+            linux)
+              MATRIX_OS='["ubuntu-latest"]'
+              INCLUDE_WIN="false"
+              ;;
+            *)
+              echo "::error::不支持的 platforms: ${PLATFORMS}（可选 all / windows / macos / linux）"
+              exit 1
+              ;;
+          esac
+
+          echo "source_ref=${SOURCE_REF}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${PUBLISH_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "force_prerelease=${FORCE_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "matrix_os=${MATRIX_OS}" >> "$GITHUB_OUTPUT"
+          echo "include_windows=${INCLUDE_WIN}" >> "$GITHUB_OUTPUT"
+          {
+            echo "custom_notes<<__KUNYIN_EOF__"
+            printf '%s\n' "$CUSTOM_NOTES"
+            echo "__KUNYIN_EOF__"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release helper scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
+      - name: Stage release notes script
+        run: |
+          cp .github/scripts/generate-release-notes.mjs "$RUNNER_TEMP/generate-release-notes.mjs"
+
+      - name: Checkout private source (ikunshare/kunyin-desktop)
+        uses: actions/checkout@v4
+        with:
+          repository: ikunshare/kunyin-desktop
+          ref: ${{ steps.meta.outputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          fetch-depth: 0
+          clean: true
+
+      - name: Read Desktop version & generate changelog
+        id: source-meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SOURCE_REF: ${{ steps.meta.outputs.source_ref }}
+          FORCE_PRERELEASE: ${{ steps.meta.outputs.force_prerelease }}
+          CUSTOM_RELEASE_NOTES: ${{ steps.meta.outputs.custom_notes }}
+        run: |
+          set -euo pipefail
+
+          RAW_VER=$(node -e "const p=require('./package.json'); process.stdout.write(String(p.version||'').trim())")
+          VERSION_NORM="${RAW_VER#v}"
+          VERSION_NORM="${VERSION_NORM#V}"
+          if [ -z "$VERSION_NORM" ]; then
+            echo "::error::无法从 package.json 解析 version"
+            exit 1
+          fi
+
+          SOURCE_SHA=$(git rev-parse HEAD)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="$REF_NAME"
+            TAG_VER="${REF_NAME#desktop-v}"
+            TAG_VER="${TAG_VER#v}"
+            TAG_VER="${TAG_VER#V}"
+            DISPLAY_VER="${TAG_VER:-$VERSION_NORM}"
+          else
+            RELEASE_TAG="desktop-v${VERSION_NORM}"
+            DISPLAY_VER="$VERSION_NORM"
+          fi
+
+          RELEASE_TITLE="Desktop - v${DISPLAY_VER}"
+          IS_PRERELEASE="false"
+          if [ "$FORCE_PRERELEASE" = "true" ]; then
+            IS_PRERELEASE="true"
+          elif printf '%s' "$DISPLAY_VER" | grep -qiE '(-|alpha|beta|rc|β)'; then
+            IS_PRERELEASE="true"
+          fi
+
+          node "$RUNNER_TEMP/generate-release-notes.mjs" \
+            --mode changelog \
+            --platform desktop \
+            --version "$DISPLAY_VER" \
+            --source-dir "$GITHUB_WORKSPACE" \
+            --source-ref "$SOURCE_REF" \
+            --source-sha "$SHORT_SHA" \
+            --out "$RUNNER_TEMP/changelog.md"
+
+          echo "source_ref=${SOURCE_REF}" >> "$GITHUB_OUTPUT"
+          echo "source_sha=${SOURCE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version=${DISPLAY_VER}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+          echo "构建目标: ${RELEASE_TITLE} (tag: ${RELEASE_TAG}, sha: ${SHORT_SHA}, prerelease: ${IS_PRERELEASE})"
+          cat "$RUNNER_TEMP/changelog.md"
+
+      - name: Upload changelog artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-changelog
+          path: ${{ runner.temp }}/changelog.md
+          retention-days: 1
+          if-no-files-found: error
+
+  # Windows 端的 amice 加固拆成三段跨 job 完成，全程不碰 WSL / 嵌套虚拟化：
+  #   proto-win-bc    (Windows) cargo 产出 MSVC LLVM bitcode（原生；这步顺带链接出的 dll 没人用）
+  #   proto-amice-win (Linux)   opt + fuqiuluo/amice + llc + llvm-ar → kunyin_proto_obf.lib
+  #   build           (Windows) 只做最后的 rustc 链接
+  # Linux / macOS 两条腿在自己的 runner 上一次跑完三步。
+  proto-win-bc:
+    needs: prepare
+    if: needs.prepare.outputs.include_windows == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout private source (ikunshare/kunyin-desktop)
+        uses: actions/checkout@v4
+        with:
+          repository: ikunshare/kunyin-desktop
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+
+      # amice 模式会校验 rustc 的 LLVM 主版本必须等于 AMICE_LLVM_VER，不匹配直接失败，
+      # 所以这里不能跟 stable，必须钉到与本地一致的版本（脚本默认 KUNYIN_AMICE_TOOLCHAIN=1.97.1）
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Build LLVM bitcode for Windows
+        run: node scripts/build-proto-native.mjs --amice --phase bc --bc proto-out/kunyin_proto.bc
+        env:
+          KUNYIN_APP_SERVER_PUB: ${{ secrets.KUNYIN_APP_SERVER_PUB }}
+          KUNYIN_APP_PROOF_SECRET: ${{ secrets.KUNYIN_APP_PROOF_SECRET }}
+          KUNYIN_APP_KEY_VER: ${{ secrets.KUNYIN_APP_KEY_VER || vars.KUNYIN_APP_KEY_VER || '1' }}
+          KUNYIN_APP_RELEASE: "1"
+          # 显式给值：否则仓库变量 KUNYIN_RUST_TOOLCHAIN 会顶掉脚本里的默认值
+          KUNYIN_AMICE_TOOLCHAIN: "1.97.1"
+
+      - name: Upload bitcode
+        uses: actions/upload-artifact@v4
+        with:
+          name: proto-win-bc
+          path: proto-out/kunyin_proto.bc
+          retention-days: 1
+
+  proto-amice-win:
+    needs: [prepare, proto-win-bc]
+    if: needs.prepare.outputs.include_windows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source (ikunshare/kunyin-desktop)
+        uses: actions/checkout@v4
+        with:
+          repository: ikunshare/kunyin-desktop
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+
+      - name: Download bitcode
+        uses: actions/download-artifact@v4
+        with:
+          name: proto-win-bc
+          path: proto-out
+
+      # 这一步只需要 LLVM 工具链，不需要 Rust
+      - name: Install LLVM 22 + amice plugin
+        run: |
+          set -euo pipefail
+          CODENAME=$(lsb_release -cs)
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-${AMICE_LLVM_VER} main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y "llvm-${AMICE_LLVM_VER}"
+          mkdir -p "$HOME/amice"
+          curl -fL -o "$HOME/amice/libamice-llvm${AMICE_LLVM_VER}.so" \
+            "https://github.com/fuqiuluo/amice/releases/download/${AMICE_TAG}/libamice-llvm${AMICE_LLVM_VER}-linux-x86_64.so"
+
+      - name: Obfuscate bitcode
+        run: >-
+          node scripts/build-proto-native.mjs --amice
+          --target x86_64-pc-windows-msvc
+          --phase obf
+          --bc proto-out/kunyin_proto.bc
+          --lib proto-out/kunyin_proto_obf.lib
+
+      - name: Upload obfuscated lib
+        uses: actions/upload-artifact@v4
+        with:
+          name: proto-amice-win
+          path: proto-out/kunyin_proto_obf.lib
+          retention-days: 1
+
+  build:
+    needs: [prepare, proto-amice-win]
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.proto-amice-win.result == 'success' || needs.proto-amice-win.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJson(needs.prepare.outputs.matrix_os) }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout private source (ikunshare/kunyin-desktop)
+        uses: actions/checkout@v4
+        with:
+          repository: ikunshare/kunyin-desktop
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 25
+          cache: npm
+
+      # amice 模式会校验 rustc 的 LLVM 主版本必须等于 AMICE_LLVM_VER，不匹配直接失败，
+      # 所以这里不能跟 stable，必须钉到与本地一致的版本（脚本默认 KUNYIN_AMICE_TOOLCHAIN=1.97.1）
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Install dependencies
+        run: npm ci
+
+      # 插件一律下载到脚本的默认路径（$HOME/amice/），这样不用设 AMICE_PLUGIN_PATH
+      - name: Install LLVM 22 + amice plugin (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          CODENAME=$(lsb_release -cs)
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-${AMICE_LLVM_VER} main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y "llvm-${AMICE_LLVM_VER}"
+          mkdir -p "$HOME/amice"
+          curl -fL -o "$HOME/amice/libamice-llvm${AMICE_LLVM_VER}.so" \
+            "https://github.com/fuqiuluo/amice/releases/download/${AMICE_TAG}/libamice-llvm${AMICE_LLVM_VER}-linux-x86_64.so"
+
+      # 脚本会找 /opt/homebrew/opt/llvm@22/bin/{opt,llc,llvm-ar}（也可用 KUNYIN_LLVM_PREFIX 指过去）
+      - name: Install LLVM 22 + amice plugin (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          brew install "llvm@${AMICE_LLVM_VER}"
+          mkdir -p "$HOME/amice"
+          curl -fL -o "$HOME/amice/libamice-llvm${AMICE_LLVM_VER}-macos-arm64.dylib" \
+            "https://github.com/fuqiuluo/amice/releases/download/${AMICE_TAG}/libamice-llvm${AMICE_LLVM_VER}-macos-arm64.dylib"
+
+      # Windows：加固静态库由 proto-amice-win 产出，这里只做最后的 rustc 链接
+      # （不需要 LLVM / amice 插件 / WSL，也不需要密钥——这步不跑 build.rs）
+      - name: Download obfuscated lib (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: proto-amice-win
+          path: proto-out
+
+      - name: Link native protocol addon (Windows)
+        if: runner.os == 'Windows'
+        run: >-
+          node scripts/build-proto-native.mjs --amice
+          --phase link
+          --lib proto-out/kunyin_proto_obf.lib
+        env:
+          KUNYIN_AMICE_TOOLCHAIN: "1.97.1"
+
+      # Linux / macOS：一次跑完「bitcode → amice 加固 → 链接」
+      - name: Build native protocol addon (amice hardened)
+        if: runner.os != 'Windows'
+        run: npm run build:proto-native:amice
+        env:
+          KUNYIN_APP_SERVER_PUB: ${{ secrets.KUNYIN_APP_SERVER_PUB }}
+          KUNYIN_APP_PROOF_SECRET: ${{ secrets.KUNYIN_APP_PROOF_SECRET }}
+          KUNYIN_APP_KEY_VER: ${{ secrets.KUNYIN_APP_KEY_VER || vars.KUNYIN_APP_KEY_VER || '1' }}
+          KUNYIN_APP_RELEASE: "1"
+          # 显式给值：否则仓库变量 KUNYIN_RUST_TOOLCHAIN 会顶掉脚本里的默认值
+          KUNYIN_AMICE_TOOLCHAIN: "1.97.1"
+
+      # 卡住「静默退回普通模式」：ikun-proof-v1 是 session.rs 里的明文协议常量，
+      # 加密后不该再出现在产物里（脚本的 WSL 分支自带这条检查，Linux/macOS 没有）
+      - name: Verify amice obfuscation (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          f=$(ls resources/native/kunyin_proto-*.node | head -1)
+          if strings -a "$f" | grep -Fq "ikun-proof-v1"; then
+            echo "::error::明文特征 ikun-proof-v1 仍在 $f，amice 没生效"
+            exit 1
+          fi
+          echo "OK: $f 已加固"
+
+      - name: Verify amice obfuscation (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $f = Get-ChildItem resources/native/kunyin_proto-*.node | Select-Object -First 1
+          findstr /m /c:"ikun-proof-v1" $f.FullName | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "明文特征 ikun-proof-v1 仍在 $($f.Name)，amice 没生效"
+            exit 1
+          }
+          Write-Host "OK: $($f.Name) 已加固"
+          # findstr 没找到时退出码是 1，pwsh 会把它当成脚本退出码，必须显式归零
+          exit 0
+
+      - name: Build renderer & main
+        run: npm run build
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: npx electron-builder --win --publish never
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: npx electron-builder --mac dmg --publish never
+        env:
+          # CI 无签名证书，跳过签名（notarize 已关）
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        # snap 需要 snapcraft（GitHub runner 无），CI 只出 AppImage + deb
+        run: npx electron-builder --linux AppImage deb --publish never
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installer-windows
+          path: dist/*.exe
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload macOS installer
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installer-macos
+          path: dist/*.dmg
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Linux installers
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installer-linux
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+          retention-days: 30
+          if-no-files-found: error
+
+  publish-release:
+    needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.publish_release == 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout release helper scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
+      - name: Download changelog
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-changelog
+          path: ${{ runner.temp }}/changelog
+
+      - name: Download platform installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-installer-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate full release notes
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+          node .github/scripts/generate-release-notes.mjs \
+            --mode render \
+            --platform desktop \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --variant release \
+            --source-ref "${{ needs.prepare.outputs.source_ref }}" \
+            --source-sha "${{ needs.prepare.outputs.short_sha }}" \
+            --changelog-file "${{ runner.temp }}/changelog/changelog.md" \
+            --assets-dir release-assets \
+            --out "$RUNNER_TEMP/release_notes.md"
+          cat "$RUNNER_TEMP/release_notes.md"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.release_tag }}"
+          TITLE="${{ needs.prepare.outputs.release_title }}"
+          IS_PRE="${{ needs.prepare.outputs.is_prerelease }}"
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release ${TAG} 已存在，更新资产与详情..."
+            gh release upload "$TAG" release-assets/* \
+              --repo "${{ github.repository }}" \
+              --clobber
+            PRE_FLAG="--prerelease=false"
+            if [ "$IS_PRE" = "true" ]; then
+              PRE_FLAG="--prerelease"
+            fi
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE" \
+              "$PRE_FLAG"
+          else
+            CREATE_ARGS=(
+              "$TAG"
+              release-assets/*
+              --repo "${{ github.repository }}"
+              --target "${{ github.sha }}"
+              --title "$TITLE"
+              --notes-file "$NOTES_FILE"
+            )
+            if [ "$IS_PRE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi

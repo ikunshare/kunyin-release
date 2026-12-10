@@ -1,0 +1,75 @@
+name: Quick Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "发布目标（双端 / 仅 Android / 仅 Desktop）"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - android
+          - desktop
+      android_ref:
+        description: "Android 源码分支 / Tag（默认 main）"
+        required: false
+        default: "main"
+        type: string
+      desktop_ref:
+        description: "Desktop 源码分支 / Tag（默认 main）"
+        required: false
+        default: "main"
+        type: string
+      desktop_platforms:
+        description: "Desktop 目标平台"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+      publish_release:
+        description: "发布到 GitHub Releases"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "强制标记为预发布（未勾选则按版本号自动判断）"
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: "自定义更新说明（留空自动从更新日志或提交记录生成）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    if: inputs.target == 'both' || inputs.target == 'android'
+    uses: ./.github/workflows/android.yml
+    with:
+      ref: ${{ inputs.android_ref }}
+      variant: release
+      publish_release: ${{ inputs.publish_release }}
+      prerelease: ${{ inputs.prerelease }}
+      release_notes: ${{ inputs.release_notes }}
+    secrets: inherit
+
+  desktop:
+    if: inputs.target == 'both' || inputs.target == 'desktop'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      ref: ${{ inputs.desktop_ref }}
+      platforms: ${{ inputs.desktop_platforms }}
+      publish_release: ${{ inputs.publish_release }}
+      prerelease: ${{ inputs.prerelease }}
+      release_notes: ${{ inputs.release_notes }}
+    secrets: inherit

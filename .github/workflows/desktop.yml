@@ -177,15 +177,15 @@ jobs:
             echo "__KUNYIN_EOF__"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Checkout release helper scripts
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/scripts
-          fetch-depth: 1
-
-      - name: Stage release notes script
+      - name: Fetch release notes script
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp .github/scripts/generate-release-notes.mjs "$RUNNER_TEMP/generate-release-notes.mjs"
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "/repos/${GITHUB_REPOSITORY}/contents/.github/scripts/generate-release-notes.mjs?ref=${GITHUB_SHA}" \
+            > "$RUNNER_TEMP/generate-release-notes.mjs"
+          test -s "$RUNNER_TEMP/generate-release-notes.mjs"
 
       - name: Checkout private source (ikunshare/kunyin-desktop)
         uses: actions/checkout@v4
@@ -521,11 +521,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout release helper scripts
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/scripts
-          fetch-depth: 1
+      - name: Fetch release notes script
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "/repos/${GITHUB_REPOSITORY}/contents/.github/scripts/generate-release-notes.mjs?ref=${GITHUB_SHA}" \
+            > "$RUNNER_TEMP/generate-release-notes.mjs"
+          test -s "$RUNNER_TEMP/generate-release-notes.mjs"
 
       - name: Download changelog
         uses: actions/download-artifact@v4
@@ -544,7 +548,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh release-assets
-          node .github/scripts/generate-release-notes.mjs \
+          node "$RUNNER_TEMP/generate-release-notes.mjs" \
             --mode render \
             --platform desktop \
             --version "${{ needs.prepare.outputs.version }}" \

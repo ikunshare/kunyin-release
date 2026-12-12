@@ -218,15 +218,11 @@ jobs:
           SOURCE_SHA=$(git rev-parse HEAD)
           SHORT_SHA=$(git rev-parse --short HEAD)
 
-          if [ "$EVENT_NAME" = "push" ]; then
-            RELEASE_TAG="$REF_NAME"
-            TAG_VER="${REF_NAME#desktop-v}"
-            TAG_VER="${TAG_VER#v}"
-            TAG_VER="${TAG_VER#V}"
-            DISPLAY_VER="${TAG_VER:-$VERSION_NORM}"
-          else
-            RELEASE_TAG="desktop-v${VERSION_NORM}"
-            DISPLAY_VER="$VERSION_NORM"
+          DISPLAY_VER="$VERSION_NORM"
+          RELEASE_TAG="desktop-v${VERSION_NORM}"
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" != "$RELEASE_TAG" ]; then
+            echo "::error::标签 $REF_NAME 与桌面版 package.json 中的版本 $VERSION_NORM 不一致"
+            exit 1
           fi
 
           RELEASE_TITLE="Desktop - v${DISPLAY_VER}"
@@ -472,11 +468,11 @@ jobs:
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
-        run: npx electron-builder --win --publish never
+        run: npx electron-builder --win nsis --x64 --publish never
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: npx electron-builder --mac dmg --publish never
+        run: npx electron-builder --mac dmg --arm64 --publish never
         env:
           # CI 无签名证书，跳过签名（notarize 已关）
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -484,7 +480,7 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         # snap 需要 snapcraft（GitHub runner 无），CI 只出 AppImage + deb
-        run: npx electron-builder --linux AppImage deb --publish never
+        run: npx electron-builder --linux AppImage deb --x64 --publish never
 
       - name: Upload Windows installer
         if: runner.os == 'Windows'
@@ -517,7 +513,7 @@ jobs:
 
   publish-release:
     needs: [prepare, build]
-    if: ${{ needs.prepare.outputs.publish_release == 'true' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.prepare.outputs.publish_release == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -598,3 +594,9 @@ jobs:
             fi
             gh release create "${CREATE_ARGS[@]}"
           fi
+
+  # 每次从实际已发布的资产重建清单。单平台补发、旧版本重跑都不会覆盖其他平台的新版。
+  desktop-index:
+    needs: publish-release
+    if: ${{ !cancelled() && needs.publish-release.result == 'success' }}
+    uses: ./.github/workflows/desktop-index.yml

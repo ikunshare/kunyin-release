@@ -1,0 +1,47 @@
+name: Desktop Version Index
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  release:
+    types: [published, edited, deleted, unpublished, released, prereleased]
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'desktop-v')
+    concurrency: desktop-version-index
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Test desktop version selection
+        run: node --test .github/scripts/desktop-versions.test.mjs
+
+      - name: Generate desktop version index
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | node .github/scripts/desktop-versions.mjs > "$RUNNER_TEMP/version.json"
+
+      - name: Publish version.json on the desktop-updates branch
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin refs/heads/desktop-updates >/dev/null; then
+            git fetch --depth=1 origin refs/heads/desktop-updates
+            git switch -c desktop-updates FETCH_HEAD
+          else
+            git switch --orphan desktop-updates
+          fi
+          cp "$RUNNER_TEMP/version.json" version.json
+          git add version.json
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update desktop version index"
+          git push origin HEAD:refs/heads/desktop-updates

@@ -54,6 +54,8 @@ gh workflow run desktop.yml -R ikunshare/kunyin-release -f platforms=windows -f 
 
 工作流会自动尝试在对应私有仓查找同名 `v*` Tag（如 `v1.0.6` / `v1.1.2`）；若私有仓尚未打该 Tag，会自动回落拉取 `main` 分支最新代码构建。
 
+桌面版标签必须与所选源码中 `package.json` 的版本一致。例如推送 `desktop-v1.1.2` 时，即使回落到 `main`，也只有实际版本为 `1.1.2` 才会继续构建。
+
 ## 3. Release 规范与详情生成
 
 - **Release 标题**：统一为 `平台 - 版本号`
@@ -65,3 +67,13 @@ gh workflow run desktop.yml -R ikunshare/kunyin-release -f platforms=windows -f 
   2. 否则自动从私有源码仓 `LOG.md`（Android）或 `CHANGELOG.md`（Desktop）截取当前版本日志；
   3. 若更新日志尚未编写当前版本，则自动读取私有仓自上个版本 Tag 以来的提交记录，按「新增功能 / 问题修复 / 优化与改进 / 其他更新」自动分类整理；
   4. 自动计算所有安装包的大小、**MD5** 与 **SHA-256** 校验表，并附对应平台安装说明与构建基线信息（不暴露私有仓库链接）。
+
+## 4. 桌面版更新清单
+
+桌面版安装包上传成功后，工作流分页读取本仓库的 Releases，在独立分支 `desktop-updates` 生成 `version.json`。首次发布会自动创建分支，沿用工作流的 `contents: write` 权限。仅构建时不写入清单。
+
+手动发布、编辑或撤回桌面版 Release 后也会重新生成清单。需要为已有版本初始化清单或单独重试时，可在 Actions 中运行 **Desktop Version Index**，无需重新构建安装包。
+
+清单按 Windows x64 安装包、macOS arm64 镜像、Linux x64 AppImage 和 amd64 deb 分别保留最高正式版本。草稿、预发布、Android 标签和缺少 SHA-256 的文件会被跳过。单平台补发和旧版本重跑不会让其他平台丢失更新。
+
+桌面端优先读取清单，读取失败时查询公开 Releases 列表。两种方式都只从本仓库下载匹配的安装包，并校验大小与 SHA-256。

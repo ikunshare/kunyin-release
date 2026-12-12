@@ -1,0 +1,32 @@
+[
+  {
+    "tag_name": "desktop-v1.1.2",
+    "body": "坤音桌面端 **v1.1.2** 构建发布。\n\n## 📋 更新内容\n- **同步 v2 模式与差异弹窗**：同步 v2 升级为四种差异处理策略（合并本地优先、合并远端优先、本地覆盖远端、远端覆盖本地）。首次连接或双端存在未同步修改时，自动弹出差异预览弹窗展示歌单与歌曲变动，支持直接选择本次同步方式或勾选设为默认模式；在「设置 → 数据同步」可随时切换默认模式或恢复「每次询问」。点击「稍后处理」后，顶部提醒条支持一键重新打开选择弹窗。\n- **手动立即同步与数据保护**：在「设置 → 数据同步」已连接状态下新增「立即同步」按钮，便于随时手动触发同步或重新唤起待处理的差异弹窗。优化同步物化与覆盖逻辑，保留歌单中无法同步的本地音乐或暂缺元数据的曲目不被误删，并自动迁移旧版冲突询问设置。\n- **QQ 音乐搜索**：单曲、专辑、歌手与歌单搜索全面切换至移动端搜索接口，优化分页判断及专辑/歌手字段与封面回退处理，提升搜索可用性。\n\n## 📦 下载与校验\n| 平台 / 架构 | 文件名 | 大小 | MD5 |\n| --- | --- | --- | --- |\n| Windows (x64 安装包) | `kunyin-desktop-1.1.2-setup.exe` | 129.67 MB | `c6f2b4d81bc465d165e315c2bc7014a7` |\n| macOS (Apple Silicon 安装镜像) | `kunyin-desktop-1.1.2.dmg` | 130.09 MB | `2f69c3b6876735a008fd966a908642f1` |\n| Linux (`x86_64` AppImage) | `kunyin-desktop-1.1.2.AppImage` | 122.26 MB | `f9ce83d9df375f1a6c73d5ebf529ae09` |\n| Linux (Debian / Ubuntu `amd64`) | `kunyin-desktop_1.1.2_amd64.deb` | 124.33 MB | `d1cd1a204e84af52f6e4a549bf27292c` |\n\n<details>\n<summary>🔐 SHA-256 校验值（点击展开）</summary>\n\n```text\ne50ea0c208fa5909c6ba34f68a81c3c971c445b07666ef6b38f1be47175ea21c  kunyin-desktop-1.1.2-setup.exe\n866a292d07111fd490fd51d2096328e58e291c88ef8db3a6bf192d8b9a82a0b0  kunyin-desktop-1.1.2.dmg\nb4d0fc5091e1ebb271262504973e0a1f697125487eb4297fdafc027409631633  kunyin-desktop-1.1.2.AppImage\n41a4f72b30c7bb7e5c1994591dc1c84a2c271ac93a66043127df95fd9b56fe50  kunyin-desktop_1.1.2_amd64.deb\n```\n</details>\n\n## 💡 安装说明\n- **Windows**：下载 `-setup.exe` 双击运行安装向导，支持自定义安装路径与免管理员权限安装。\n- **macOS**：将应用拖入「应用程序」目录；若首次打开提示“已损坏”或未通过公证，请在终端执行 `xattr -cr /Applications/坤音.app` 后重试。\n- **Linux**：`.deb` 包可执行 `sudo apt install ./<文件名>.deb` 安装；`.AppImage` 赋予执行权限 `chmod +x <文件名>.AppImage` 后即可直接运行。\n\n## ℹ️ 构建信息\n- **版本号**：`v1.1.2`\n- **构建变体**：Release（原生协议已启用 amice 加固）\n- **源码基线**：`main` (`731efb0`)\n- **发布时间**：2026-12-11 00:22 CST\n",
+    "assets": [
+      {
+        "name": "kunyin-desktop-1.1.2-setup.exe",
+        "state": "uploaded",
+        "size": 135969260,
+        "digest": "sha256:e50ea0c208fa5909c6ba34f68a81c3c971c445b07666ef6b38f1be47175ea21c"
+      },
+      {
+        "name": "kunyin-desktop-1.1.2.dmg",
+        "state": "uploaded",
+        "size": 136406845,
+        "digest": "sha256:866a292d07111fd490fd51d2096328e58e291c88ef8db3a6bf192d8b9a82a0b0"
+      },
+      {
+        "name": "kunyin-desktop-1.1.2.AppImage",
+        "state": "uploaded",
+        "size": 128200803,
+        "digest": "sha256:b4d0fc5091e1ebb271262504973e0a1f697125487eb4297fdafc027409631633"
+      },
+      {
+        "name": "kunyin-desktop_1.1.2_amd64.deb",
+        "state": "uploaded",
+        "size": 130367600,
+        "digest": "sha256:41a4f72b30c7bb7e5c1994591dc1c84a2c271ac93a66043127df95fd9b56fe50"
+      }
+    ]
+  }
+]

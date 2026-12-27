@@ -16,6 +16,11 @@ on:
         options:
           - release
           - debug
+      flavors:
+        description: "目标包名变体（all 或逗号分隔：standard,qqmusic,kugou,netease,luna）"
+        required: false
+        default: "all"
+        type: string
       publish_release:
         description: "发布到 GitHub Releases"
         required: false
@@ -40,6 +45,10 @@ on:
       variant:
         required: false
         default: "release"
+        type: string
+      flavors:
+        required: false
+        default: "all"
         type: string
       publish_release:
         required: false
@@ -85,11 +94,13 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_REF: ${{ inputs.ref }}
           INPUT_VARIANT: ${{ inputs.variant }}
+          INPUT_FLAVORS: ${{ inputs.flavors }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_NOTES: ${{ inputs.release_notes }}
           DISPATCH_REF: ${{ github.event.client_payload.ref }}
           DISPATCH_VARIANT: ${{ github.event.client_payload.variant }}
+          DISPATCH_FLAVORS: ${{ github.event.client_payload.flavors }}
           DISPATCH_PUBLISH: ${{ github.event.client_payload.publish_release }}
           DISPATCH_PRERELEASE: ${{ github.event.client_payload.prerelease }}
           DISPATCH_NOTES: ${{ github.event.client_payload.release_notes }}
@@ -103,6 +114,7 @@ jobs:
 
           if [ "$EVENT_NAME" = "push" ]; then
             VARIANT="release"
+            FLAVORS_RAW="all"
             PUBLISH_RELEASE="true"
             FORCE_PRERELEASE="false"
             CANDIDATE_TAG="v${REF_NAME#android-v}"
@@ -116,12 +128,14 @@ jobs:
           elif [ "$EVENT_NAME" = "repository_dispatch" ]; then
             SOURCE_REF="${DISPATCH_REF:-main}"
             VARIANT="${DISPATCH_VARIANT:-release}"
+            FLAVORS_RAW="${DISPATCH_FLAVORS:-all}"
             PUBLISH_RELEASE="${DISPATCH_PUBLISH:-true}"
             FORCE_PRERELEASE="${DISPATCH_PRERELEASE:-false}"
             CUSTOM_NOTES="${DISPATCH_NOTES:-}"
           else
             SOURCE_REF="${INPUT_REF:-main}"
             VARIANT="${INPUT_VARIANT:-release}"
+            FLAVORS_RAW="${INPUT_FLAVORS:-all}"
             PUBLISH_RELEASE="${INPUT_PUBLISH:-true}"
             FORCE_PRERELEASE="${INPUT_PRERELEASE:-false}"
             CUSTOM_NOTES="${INPUT_NOTES:-}"
@@ -139,18 +153,49 @@ jobs:
             fi
           fi
 
-          if [ "$VARIANT" = "release" ]; then
-            TASK="assembleRelease"
-            APK_PATH="app/build/outputs/apk/release"
-          else
-            TASK="assembleDebug"
-            APK_PATH="app/build/outputs/apk/debug"
+          ALL_FLAVORS=("standard" "qqmusic" "kugou" "netease" "luna")
+          BUILD_TYPE_CAP="Release"
+          if [ "$VARIANT" = "debug" ]; then
+            BUILD_TYPE_CAP="Debug"
           fi
+
+          FLAVORS_NORM="$(printf '%s' "$FLAVORS_RAW" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          SELECTED_FLAVORS=()
+          if [ -z "$FLAVORS_NORM" ] || [ "$FLAVORS_NORM" = "all" ]; then
+            SELECTED_FLAVORS=("${ALL_FLAVORS[@]}")
+            TASKS=":app:assemble${BUILD_TYPE_CAP}"
+          else
+            IFS=',' read -r -a REQ_LIST <<< "$FLAVORS_NORM"
+            TASK_LIST=()
+            for f in "${REQ_LIST[@]}"; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                standard|qqmusic|kugou|netease|luna)
+                  if [[ " ${SELECTED_FLAVORS[*]:-} " != *" $f "* ]]; then
+                    SELECTED_FLAVORS+=("$f")
+                    F_CAP="$(printf '%s' "${f:0:1}" | tr '[:lower:]' '[:upper:]')${f:1}"
+                    TASK_LIST+=(":app:assemble${F_CAP}${BUILD_TYPE_CAP}")
+                  fi
+                  ;;
+                *)
+                  echo "::error::不支持的 flavor: ${f}（仅支持 all 或 standard,qqmusic,kugou,netease,luna）"
+                  exit 1
+                  ;;
+              esac
+            done
+            if [ "${#SELECTED_FLAVORS[@]}" -eq 0 ]; then
+              echo "::error::未解析到有效的 flavor"
+              exit 1
+            fi
+            TASKS="${TASK_LIST[*]}"
+          fi
+
+          FLAVORS_CSV="$(IFS=,; echo "${SELECTED_FLAVORS[*]}")"
 
           echo "source_ref=${SOURCE_REF}" >> "$GITHUB_OUTPUT"
           echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
-          echo "task=${TASK}" >> "$GITHUB_OUTPUT"
-          echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "flavors=${FLAVORS_CSV}" >> "$GITHUB_OUTPUT"
+          echo "tasks=${TASKS}" >> "$GITHUB_OUTPUT"
           echo "publish_release=${PUBLISH_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "force_prerelease=${FORCE_PRERELEASE}" >> "$GITHUB_OUTPUT"
           {
@@ -331,7 +376,8 @@ jobs:
               "-PKEYSTORE_KEY_PASSWORD=$KEYSTORE_KEY_PASSWORD"
             )
           fi
-          ./gradlew :app:testDebugUnitTest ${{ steps.meta.outputs.task }} --no-daemon "${SIGN_ARGS[@]}"
+          read -r -a GRADLE_TASKS <<< "${{ steps.meta.outputs.tasks }}"
+          ./gradlew :app:testStandardDebugUnitTest "${GRADLE_TASKS[@]}" --no-daemon --max-workers=1 "${SIGN_ARGS[@]}"
           rm -f "$STORE_FILE"
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
@@ -350,26 +396,43 @@ jobs:
       - name: Verify amice obfuscation
         if: steps.meta.outputs.variant == 'release'
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           tmp="$(mktemp -d)"
-          for apk in ${{ steps.meta.outputs.apk_path }}/*.apk; do
-            for abi in arm64-v8a armeabi-v7a; do
-              unzip -q -o "$apk" "lib/$abi/libProtoJni.so" -d "$tmp/$abi"
-              so="$tmp/$abi/lib/$abi/libProtoJni.so"
-              if [ ! -f "$so" ]; then
-                echo "::error::$(basename "$apk") 缺少 lib/$abi/libProtoJni.so"
-                exit 1
-              fi
-              if strings -a "$so" | grep -Fq "ikun-proof-v1"; then
-                echo "::error::$(basename "$apk") lib/$abi/libProtoJni.so 仍含明文特征 ikun-proof-v1，amice 未生效"
-                exit 1
-              fi
-              echo "OK: $(basename "$apk") lib/$abi/libProtoJni.so ($(du -h "$so" | cut -f1))"
+          checked=0
+          IFS=',' read -r -a FLAVOR_LIST <<< "${{ steps.meta.outputs.flavors }}"
+          for flavor in "${FLAVOR_LIST[@]}"; do
+            apks=(app/build/outputs/apk/"$flavor"/release/*.apk)
+            if [ "${#apks[@]}" -eq 0 ]; then
+              echo "::error::变体 ${flavor} 未生成 release APK"
+              exit 1
+            fi
+            for apk in "${apks[@]}"; do
+              checked=$((checked + 1))
+              for abi in arm64-v8a armeabi-v7a; do
+                unzip -q -o "$apk" "lib/$abi/libProtoJni.so" -d "$tmp/$flavor/$abi"
+                so="$tmp/$flavor/$abi/lib/$abi/libProtoJni.so"
+                if [ ! -f "$so" ]; then
+                  echo "::error::$(basename "$apk") 缺少 lib/$abi/libProtoJni.so"
+                  exit 1
+                fi
+                if strings -a "$so" | grep -Fq "ikun-proof-v1"; then
+                  echo "::error::$(basename "$apk") lib/$abi/libProtoJni.so 仍含明文特征 ikun-proof-v1，amice 未生效"
+                  exit 1
+                fi
+                echo "OK: [${flavor}] $(basename "$apk") lib/$abi/libProtoJni.so ($(du -h "$so" | cut -f1))"
+              done
             done
           done
+          if [ "$checked" -eq 0 ]; then
+            echo "::error::未校验到任何 release APK"
+            exit 1
+          fi
 
       - name: Collect & rename APK assets
         run: |
           set -euo pipefail
+          shopt -s nullglob
           ASSETS_DIR="$RUNNER_TEMP/release-assets"
           rm -rf "$ASSETS_DIR"
           mkdir -p "$ASSETS_DIR"
@@ -377,26 +440,39 @@ jobs:
           BUILD_TYPE="${{ steps.meta.outputs.variant }}"
           VERSION_NAME="${{ steps.version.outputs.version }}"
           GIT_HASH="${{ steps.version.outputs.short_sha }}"
+          IFS=',' read -r -a FLAVOR_LIST <<< "${{ steps.meta.outputs.flavors }}"
 
-          cd "${{ steps.meta.outputs.apk_path }}"
-          shopt -s nullglob
-          apks=(*.apk)
-          if [ "${#apks[@]}" -eq 0 ]; then
-            echo "::error::未找到生成的 APK 文件"
+          collected=0
+          for flavor in "${FLAVOR_LIST[@]}"; do
+            dir="app/build/outputs/apk/${flavor}/${BUILD_TYPE}"
+            apks=("$dir"/*.apk)
+            if [ "${#apks[@]}" -eq 0 ]; then
+              echo "::error::未找到变体 ${flavor} 生成的 APK 文件（目录: ${dir}）"
+              exit 1
+            fi
+
+            idx=0
+            for apk in "${apks[@]}"; do
+              idx=$((idx + 1))
+              if [ "$flavor" = "standard" ]; then
+                base="kunyin-${BUILD_TYPE}_${VERSION_NAME}_${GIT_HASH}"
+              else
+                base="kunyin-${flavor}-${BUILD_TYPE}_${VERSION_NAME}_${GIT_HASH}"
+              fi
+              if [ "${#apks[@]}" -eq 1 ]; then
+                target_name="${base}.apk"
+              else
+                target_name="${base}_${idx}.apk"
+              fi
+              cp "$apk" "$ASSETS_DIR/$target_name"
+              collected=$((collected + 1))
+            done
+          done
+
+          if [ "$collected" -eq 0 ]; then
+            echo "::error::未收集到任何 APK 文件"
             exit 1
           fi
-
-          idx=0
-          for apk in "${apks[@]}"; do
-            idx=$((idx + 1))
-            if [ "${#apks[@]}" -eq 1 ]; then
-              target_name="kunyin-${BUILD_TYPE}_${VERSION_NAME}_${GIT_HASH}.apk"
-            else
-              target_name="kunyin-${BUILD_TYPE}_${VERSION_NAME}_${GIT_HASH}_${idx}.apk"
-            fi
-            mv "$apk" "$target_name"
-            cp "$target_name" "$ASSETS_DIR/$target_name"
-          done
           ls -lh "$ASSETS_DIR"
 
       - name: Upload APK Artifact

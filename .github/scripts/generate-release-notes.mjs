@@ -282,7 +282,19 @@ function formatBytes(bytes) {
 function describeAsset(filename, platform) {
   const lower = filename.toLowerCase()
   if (lower.endsWith('.apk')) {
-    return { order: 1, label: 'Android (`arm64-v8a` / `armeabi-v7a`)' }
+    if (lower.includes('-kugou-')) {
+      return { order: 2, label: 'Android · 酷狗包名 (`com.kugou.android`，支持小布语音直连/上岛)' }
+    }
+    if (lower.includes('-qqmusic-')) {
+      return { order: 3, label: 'Android · QQ 音乐包名 (`com.tencent.qqmusic`，上岛白名单)' }
+    }
+    if (lower.includes('-netease-')) {
+      return { order: 4, label: 'Android · 网易云包名 (`com.netease.cloudmusic`，上岛白名单)' }
+    }
+    if (lower.includes('-luna-')) {
+      return { order: 5, label: 'Android · 汽水包名 (`com.luna.music`，上岛白名单)' }
+    }
+    return { order: 1, label: 'Android · 标准原版 (`com.ikunshare.music`)' }
   }
   if (lower.endsWith('.exe')) {
     return { order: 1, label: 'Windows (x64 安装包)' }
@@ -344,11 +356,18 @@ function formatCstTime(date = new Date()) {
 
 function buildInstallGuide(platform, assets) {
   if (platform === 'android') {
-    return [
+    const apkCount = assets.filter((a) => a.name.toLowerCase().endsWith('.apk')).length
+    const lines = [
       '## 💡 安装说明',
-      '- 支持 Android 7.0（API 24）及以上系统，内置 `arm64-v8a` 与 `armeabi-v7a` 双架构原生库，下载 APK 后直接安装即可。',
-      '- 请核对文件 MD5 与上表一致，避免安装包损坏或被篡改。'
-    ].join('\n')
+      '- 支持 Android 7.0（API 24）及以上系统，内置 `arm64-v8a` 与 `armeabi-v7a` 双架构原生库，下载 APK 后直接安装即可。'
+    ]
+    if (apkCount > 1) {
+      lines.push(
+        '- **包名变体说明**：日常使用推荐安装标准原版（`com.ikunshare.music`）；若需使用 vivo 原子岛 / 系统灵动岛白名单，可选装任一未在手机上安装对应官方客户端的白名单包名版本（OPPO/一加小布语音直连请优先选择酷狗包名版本）。'
+      )
+    }
+    lines.push('- 请核对文件 MD5 与上表一致，避免安装包损坏或被篡改。')
+    return lines.join('\n')
   }
 
   const names = assets.map((a) => a.name.toLowerCase())

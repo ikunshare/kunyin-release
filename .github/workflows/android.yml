@@ -399,6 +399,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
           checked=0
           IFS=',' read -r -a FLAVOR_LIST <<< "${{ steps.meta.outputs.flavors }}"
           for flavor in "${FLAVOR_LIST[@]}"; do
@@ -410,8 +411,10 @@ jobs:
             for apk in "${apks[@]}"; do
               checked=$((checked + 1))
               for abi in arm64-v8a armeabi-v7a; do
-                unzip -q -o "$apk" "lib/$abi/libProtoJni.so" -d "$tmp/$flavor/$abi"
-                so="$tmp/$flavor/$abi/lib/$abi/libProtoJni.so"
+                out_dir="$tmp/$flavor/$abi"
+                mkdir -p "$out_dir"
+                unzip -q -o "$apk" "lib/$abi/libProtoJni.so" -d "$out_dir"
+                so="$out_dir/lib/$abi/libProtoJni.so"
                 if [ ! -f "$so" ]; then
                   echo "::error::$(basename "$apk") 缺少 lib/$abi/libProtoJni.so"
                   exit 1

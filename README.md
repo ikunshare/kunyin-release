@@ -21,6 +21,8 @@
 | Secret | `KUNYIN_APP_PROOF_SECRET` | 私有协议签名密钥 | 已配置 |
 | Secret | `KUNYIN_APP_CERT_SHA256` | Android 签名证书 SHA-256 指纹 | 已配置 |
 | Secret / Variable | `KUNYIN_APP_KEY_VER` | 私有协议密钥版本（默认回退 `1`） | 已配置 |
+| Secret / Variable | `KUNYIN_RELEASE_API_URL` | 坤音后端服务基址（例如 `https://music.example.com`），用于自动上传产物至阿里云盘下载中心 | **按需配置** |
+| Secret | `KUNYIN_RELEASE_CI_TOKEN` | 坤音后端后台「客户端发布」页生成的 CI 上传令牌（`X-CI-Token`） | **按需配置** |
 
 ## 2. 触发方式
 
@@ -77,3 +79,14 @@ gh workflow run desktop.yml -R ikunshare/kunyin-release -f platforms=windows -f 
 清单按 Windows x64 安装包、macOS（`arm64` / `x64`）镜像，以及 Linux（`x64` / `arm64` 的 `AppImage` / `deb` / `rpm` / `pacman`）分别保留最高正式版本。草稿、预发布、Android 标签和缺少 SHA-256 的文件会被跳过。单平台补发和旧版本重跑不会让其他平台丢失更新。
 
 桌面端优先读取清单，读取失败时查询公开 Releases 列表。两种方式都只从本仓库下载匹配的安装包，并校验大小与 SHA-256。
+
+## 5. 自动上传至坤音云盘下载中心
+
+当同时配置了 `KUNYIN_RELEASE_API_URL` 与 `KUNYIN_RELEASE_CI_TOKEN` 后，Android 与 Desktop 每次发布 Release 时会自动执行 `.github/scripts/upload-to-server.mjs`：
+
+1. 调用 `POST /api/ci/release/upload-url` 向服务端申请阿里云盘分片预签名上传 URL；
+2. 由 GitHub Actions runner 将各分片直接 `PUT` 到阿里云盘 OSS（不占用后端服务器带宽）；
+3. 调用 `POST /api/ci/release/complete` 完成分片合并并清理同目录同名旧文件；
+4. 调用 `POST /api/ci/release/publish` 提交版本信息、更新日志及 MD5 / SHA-256 校验值，前台 `/download` 下载页立即可见并实时换取阿里云盘下载直链。
+
+未配置上述两个 Secret / Variable 时会自动跳过云盘上传步骤，不影响正常发布 GitHub Releases。

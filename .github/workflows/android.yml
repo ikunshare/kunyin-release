@@ -204,7 +204,7 @@ jobs:
             echo "__KUNYIN_EOF__"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Fetch release notes script
+      - name: Fetch release helper scripts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -213,6 +213,10 @@ jobs:
             "/repos/${GITHUB_REPOSITORY}/contents/.github/scripts/generate-release-notes.mjs?ref=${GITHUB_SHA}" \
             > "$RUNNER_TEMP/generate-release-notes.mjs"
           test -s "$RUNNER_TEMP/generate-release-notes.mjs"
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "/repos/${GITHUB_REPOSITORY}/contents/.github/scripts/upload-to-server.mjs?ref=${GITHUB_SHA}" \
+            > "$RUNNER_TEMP/upload-to-server.mjs"
+          test -s "$RUNNER_TEMP/upload-to-server.mjs"
 
       - name: Checkout private source (ikunshare/kunyin)
         uses: actions/checkout@v4
@@ -492,6 +496,16 @@ jobs:
           CUSTOM_RELEASE_NOTES: ${{ steps.meta.outputs.custom_notes }}
         run: |
           node "$RUNNER_TEMP/generate-release-notes.mjs" \
+            --mode changelog \
+            --platform android \
+            --version "${{ steps.version.outputs.version }}" \
+            --version-code "${{ steps.version.outputs.version_code }}" \
+            --variant "${{ steps.meta.outputs.variant }}" \
+            --source-dir "$GITHUB_WORKSPACE" \
+            --source-ref "${{ steps.meta.outputs.source_ref }}" \
+            --source-sha "${{ steps.version.outputs.short_sha }}" \
+            --out "$RUNNER_TEMP/changelog.md"
+          node "$RUNNER_TEMP/generate-release-notes.mjs" \
             --mode render \
             --platform android \
             --version "${{ steps.version.outputs.version }}" \
@@ -500,6 +514,7 @@ jobs:
             --source-dir "$GITHUB_WORKSPACE" \
             --source-ref "${{ steps.meta.outputs.source_ref }}" \
             --source-sha "${{ steps.version.outputs.short_sha }}" \
+            --changelog-file "$RUNNER_TEMP/changelog.md" \
             --assets-dir "$RUNNER_TEMP/release-assets" \
             --out "$RUNNER_TEMP/release_notes.md"
           cat "$RUNNER_TEMP/release_notes.md"
@@ -543,3 +558,28 @@ jobs:
             fi
             gh release create "${CREATE_ARGS[@]}"
           fi
+
+      - name: Upload release assets to Kunyin Server (AliyunDrive)
+        if: steps.meta.outputs.publish_release == 'true'
+        env:
+          KUNYIN_RELEASE_API_URL: ${{ secrets.KUNYIN_RELEASE_API_URL || vars.KUNYIN_RELEASE_API_URL }}
+          KUNYIN_RELEASE_CI_TOKEN: ${{ secrets.KUNYIN_RELEASE_CI_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KUNYIN_RELEASE_API_URL:-}" ] || [ -z "${KUNYIN_RELEASE_CI_TOKEN:-}" ]; then
+            echo "提示：未配置 KUNYIN_RELEASE_API_URL 或 KUNYIN_RELEASE_CI_TOKEN，跳过上传到坤音云盘下载中心"
+            exit 0
+          fi
+          node "$RUNNER_TEMP/upload-to-server.mjs" \
+            --platform android \
+            --tag "${{ steps.version.outputs.release_tag }}" \
+            --version "${{ steps.version.outputs.version }}" \
+            --version-code "${{ steps.version.outputs.version_code }}" \
+            --title "${{ steps.version.outputs.release_title }}" \
+            --variant "${{ steps.meta.outputs.variant }}" \
+            --prerelease "${{ steps.version.outputs.is_prerelease }}" \
+            --source-ref "${{ steps.meta.outputs.source_ref }}" \
+            --source-sha "${{ steps.version.outputs.short_sha }}" \
+            --changelog-file "$RUNNER_TEMP/changelog.md" \
+            --notes-file "$RUNNER_TEMP/release_notes.md" \
+            --assets-dir "$RUNNER_TEMP/release-assets"

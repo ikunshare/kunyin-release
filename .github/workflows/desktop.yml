@@ -609,7 +609,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Fetch release notes script
+      - name: Fetch release helper scripts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -618,6 +618,10 @@ jobs:
             "/repos/${GITHUB_REPOSITORY}/contents/.github/scripts/generate-release-notes.mjs?ref=${GITHUB_SHA}" \
             > "$RUNNER_TEMP/generate-release-notes.mjs"
           test -s "$RUNNER_TEMP/generate-release-notes.mjs"
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "/repos/${GITHUB_REPOSITORY}/contents/.github/scripts/upload-to-server.mjs?ref=${GITHUB_SHA}" \
+            > "$RUNNER_TEMP/upload-to-server.mjs"
+          test -s "$RUNNER_TEMP/upload-to-server.mjs"
 
       - name: Download changelog
         uses: actions/download-artifact@v4
@@ -686,6 +690,29 @@ jobs:
             fi
             gh release create "${CREATE_ARGS[@]}"
           fi
+
+      - name: Upload release assets to Kunyin Server (AliyunDrive)
+        env:
+          KUNYIN_RELEASE_API_URL: ${{ secrets.KUNYIN_RELEASE_API_URL || vars.KUNYIN_RELEASE_API_URL }}
+          KUNYIN_RELEASE_CI_TOKEN: ${{ secrets.KUNYIN_RELEASE_CI_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KUNYIN_RELEASE_API_URL:-}" ] || [ -z "${KUNYIN_RELEASE_CI_TOKEN:-}" ]; then
+            echo "提示：未配置 KUNYIN_RELEASE_API_URL 或 KUNYIN_RELEASE_CI_TOKEN，跳过上传到坤音云盘下载中心"
+            exit 0
+          fi
+          node "$RUNNER_TEMP/upload-to-server.mjs" \
+            --platform desktop \
+            --tag "${{ needs.prepare.outputs.release_tag }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --title "${{ needs.prepare.outputs.release_title }}" \
+            --variant release \
+            --prerelease "${{ needs.prepare.outputs.is_prerelease }}" \
+            --source-ref "${{ needs.prepare.outputs.source_ref }}" \
+            --source-sha "${{ needs.prepare.outputs.short_sha }}" \
+            --changelog-file "${{ runner.temp }}/changelog/changelog.md" \
+            --notes-file "$RUNNER_TEMP/release_notes.md" \
+            --assets-dir release-assets
 
   # 每次从实际已发布的资产重建清单。单平台补发、旧版本重跑都不会覆盖其他平台的新版。
   desktop-index:

@@ -75,6 +75,8 @@ env:
   # （须与 native/kunyin-proto/amice.toml 及 scripts/build-proto-native.mjs 的默认值一致）
   AMICE_TAG: v0.1.6-beta.2
   AMICE_LLVM_VER: "22"
+  # 7-Zip / zip / dmg 默认压缩等级（electron-builder 默认 7z=-mx=9、zip=-mx=7，多目标下极慢；5 级提速 3~4 倍且体积差 <3%）
+  ELECTRON_BUILDER_COMPRESSION_LEVEL: "5"
 
 jobs:
   # 解析版本与构建矩阵，固定 source_sha，并提取真实更新日志

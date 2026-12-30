@@ -296,23 +296,80 @@ function describeAsset(filename, platform) {
     }
     return { order: 1, label: 'Android · 标准原版 (`com.ikunshare.music`)' }
   }
-  if (lower.endsWith('.exe')) {
+  if (lower.endsWith('-setup.exe')) {
     return { order: 1, label: 'Windows (x64 安装包)' }
   }
+  if (lower.endsWith('-portable.exe')) {
+    return { order: 2, label: 'Windows (x64 便携单文件)' }
+  }
+  if (lower.endsWith('.exe')) {
+    return { order: 3, label: 'Windows (x64 可执行程序)' }
+  }
+  if (lower.endsWith('.7z')) {
+    return { order: 4, label: 'Windows (x64 绿色免安装 `.7z`)' }
+  }
+  if (lower.endsWith('.zip') && lower.includes('win')) {
+    return { order: 5, label: 'Windows (x64 绿色免安装 `.zip`)' }
+  }
   if (lower.endsWith('.msi')) {
-    return { order: 2, label: 'Windows (MSI 安装包)' }
+    return { order: 6, label: 'Windows (MSI 安装包)' }
+  }
+  if (lower.endsWith('-arm64.dmg')) {
+    return { order: 10, label: 'macOS (Apple Silicon / `arm64` 安装镜像)' }
+  }
+  if (lower.endsWith('-arm64-mac.zip')) {
+    return { order: 11, label: 'macOS (Apple Silicon / `arm64` 压缩包)' }
+  }
+  if (lower.endsWith('-x64.dmg')) {
+    return { order: 12, label: 'macOS (Intel / `x64` 安装镜像)' }
+  }
+  if (lower.endsWith('-x64-mac.zip')) {
+    return { order: 13, label: 'macOS (Intel / `x64` 压缩包)' }
   }
   if (lower.endsWith('.dmg')) {
-    return { order: 3, label: 'macOS (Apple Silicon 安装镜像)' }
+    return { order: 14, label: 'macOS (安装镜像)' }
   }
   if (lower.endsWith('-mac.zip') || (lower.endsWith('.zip') && lower.includes('mac'))) {
-    return { order: 4, label: 'macOS (压缩包)' }
+    return { order: 15, label: 'macOS (压缩包)' }
   }
   if (lower.endsWith('.appimage')) {
-    return { order: 5, label: 'Linux (`x86_64` AppImage)' }
+    return { order: 20, label: 'Linux (`x86_64` AppImage)' }
+  }
+  if (lower.endsWith('_amd64.deb')) {
+    return { order: 21, label: 'Linux (Debian / Ubuntu `amd64`)' }
+  }
+  if (lower.endsWith('_arm64.deb')) {
+    return { order: 22, label: 'Linux (Debian / Ubuntu `arm64`)' }
   }
   if (lower.endsWith('.deb')) {
-    return { order: 6, label: 'Linux (Debian / Ubuntu `amd64`)' }
+    return { order: 23, label: 'Linux (Debian / Ubuntu `.deb`)' }
+  }
+  if (lower.endsWith('.x86_64.rpm')) {
+    return { order: 24, label: 'Linux (Fedora / RHEL / openSUSE `x86_64` RPM)' }
+  }
+  if (lower.endsWith('.aarch64.rpm')) {
+    return { order: 25, label: 'Linux (Fedora / RHEL / openSUSE `aarch64` RPM)' }
+  }
+  if (lower.endsWith('.rpm')) {
+    return { order: 26, label: 'Linux (RPM 安装包)' }
+  }
+  if (lower.endsWith('-x64.pacman')) {
+    return { order: 27, label: 'Linux (Arch Linux `x86_64` Pacman)' }
+  }
+  if (lower.endsWith('-aarch64.pacman')) {
+    return { order: 28, label: 'Linux (Arch Linux `aarch64` Pacman)' }
+  }
+  if (lower.endsWith('.pacman')) {
+    return { order: 29, label: 'Linux (Arch Linux `.pacman`)' }
+  }
+  if (lower.endsWith('-linux-x64.tar.gz')) {
+    return { order: 30, label: 'Linux (`x86_64` 绿色压缩包 `.tar.gz`)' }
+  }
+  if (lower.endsWith('-linux-arm64.tar.gz')) {
+    return { order: 31, label: 'Linux (`arm64` 绿色压缩包 `.tar.gz`)' }
+  }
+  if (lower.endsWith('.tar.gz')) {
+    return { order: 32, label: 'Linux (通用压缩包 `.tar.gz`)' }
   }
   return {
     order: 99,
@@ -372,14 +429,29 @@ function buildInstallGuide(platform, assets) {
 
   const names = assets.map((a) => a.name.toLowerCase())
   const tips = []
-  if (names.some((n) => n.endsWith('.exe') || n.endsWith('.msi'))) {
-    tips.push('- **Windows**：下载 `-setup.exe` 双击运行安装向导，支持自定义安装路径与免管理员权限安装。')
+  if (names.some((n) => n.endsWith('.exe') || n.endsWith('.msi') || n.endsWith('.7z') || (n.endsWith('.zip') && n.includes('win')))) {
+    tips.push(
+      '- **Windows**：常规推荐 `-setup.exe` 安装向导（支持自定义目录与免管理员安装）；无需安装可选 `-portable.exe` 单文件便携版或 `-green.7z` / `-green.zip` 解压即用。'
+    )
   }
-  if (names.some((n) => n.endsWith('.dmg') || n.endsWith('.zip'))) {
-    tips.push('- **macOS**：将应用拖入「应用程序」目录；若首次打开提示“已损坏”或未通过公证，请在终端执行 `xattr -cr /Applications/坤音.app` 后重试。')
+  if (names.some((n) => n.endsWith('.dmg') || (n.endsWith('.zip') && n.includes('mac')))) {
+    tips.push(
+      '- **macOS**：M 系列芯片选 `arm64`，Intel 芯片选 `x64`；将应用拖入「应用程序」目录，若首次打开提示“已损坏”或未通过公证，请在终端执行 `xattr -cr /Applications/坤音.app` 后重试。'
+    )
   }
-  if (names.some((n) => n.endsWith('.appimage') || n.endsWith('.deb'))) {
-    tips.push('- **Linux**：`.deb` 包可执行 `sudo apt install ./<文件名>.deb` 安装；`.AppImage` 赋予执行权限 `chmod +x <文件名>.AppImage` 后即可直接运行。')
+  if (
+    names.some(
+      (n) =>
+        n.endsWith('.appimage') ||
+        n.endsWith('.deb') ||
+        n.endsWith('.rpm') ||
+        n.endsWith('.pacman') ||
+        n.endsWith('.tar.gz')
+    )
+  ) {
+    tips.push(
+      '- **Linux**：Debian/Ubuntu 可用 `sudo apt install ./<文件名>.deb`；Fedora/RHEL/openSUSE 可用 `sudo dnf install ./<文件名>.rpm`；Arch Linux 可用 `sudo pacman -U <文件名>.pacman`；通用单文件 `.AppImage` 赋予执行权限 `chmod +x` 后运行，缺少 FUSE 或特殊发行版可直接解压 `.tar.gz` 运行 `kunyin-desktop`。'
+    )
   }
 
   if (tips.length === 0) return ''

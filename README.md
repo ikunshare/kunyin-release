@@ -74,6 +74,6 @@ gh workflow run desktop.yml -R ikunshare/kunyin-release -f platforms=windows -f 
 
 手动发布、编辑或撤回桌面版 Release 后也会重新生成清单。需要为已有版本初始化清单或单独重试时，可在 Actions 中运行 **Desktop Version Index**，无需重新构建安装包。
 
-清单按 Windows x64 安装包、macOS arm64 镜像、Linux x64 AppImage 和 amd64 deb 分别保留最高正式版本。草稿、预发布、Android 标签和缺少 SHA-256 的文件会被跳过。单平台补发和旧版本重跑不会让其他平台丢失更新。
+清单按 Windows x64 安装包、macOS（`arm64` / `x64`）镜像，以及 Linux（`x64` / `arm64` 的 `AppImage` / `deb` / `rpm` / `pacman`）分别保留最高正式版本。草稿、预发布、Android 标签和缺少 SHA-256 的文件会被跳过。单平台补发和旧版本重跑不会让其他平台丢失更新。
 
 桌面端优先读取清单，读取失败时查询公开 Releases 列表。两种方式都只从本仓库下载匹配的安装包，并校验大小与 SHA-256。

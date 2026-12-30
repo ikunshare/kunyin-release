@@ -11,9 +11,16 @@ function buildIndex(...pages) {
 function release(version, options = {}) {
   const assets = [
     `kunyin-desktop-${version}-setup.exe`,
+    `kunyin-desktop-${version}-arm64.dmg`,
+    `kunyin-desktop-${version}-x64.dmg`,
     `kunyin-desktop-${version}.dmg`,
     `kunyin-desktop-${version}.AppImage`,
-    `kunyin-desktop_${version}_amd64.deb`
+    `kunyin-desktop_${version}_amd64.deb`,
+    `kunyin-desktop_${version}_arm64.deb`,
+    `kunyin-desktop-${version}.x86_64.rpm`,
+    `kunyin-desktop-${version}.aarch64.rpm`,
+    `kunyin-desktop-${version}-x64.pacman`,
+    `kunyin-desktop-${version}-aarch64.pacman`
   ].map(name => ({ name, state: 'uploaded', size: 42, digest: 'sha256:' + 'a'.repeat(64) }))
   return { tag_name: 'desktop-v' + version, body: '更新说明', assets, ...options }
 }
@@ -30,6 +37,7 @@ test('跨页按安装格式选最高版本，允许单平台补发和乱序重�
 
 test('忽略 Android、草稿、预发布版和不可用的安装包', () => {
   const invalid = release('3.0.0')
+  invalid.assets = invalid.assets.slice(0, 4)
   invalid.assets[0].state = 'starter'
   invalid.assets[1].digest = null
   invalid.assets[2].size = 0

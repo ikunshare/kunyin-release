@@ -145,7 +145,7 @@ jobs:
 
           case "$PLATFORMS" in
             all)
-              MATRIX_OS='["windows-latest","macos-latest","ubuntu-latest"]'
+              MATRIX_OS='["windows-latest","macos-latest","ubuntu-latest","ubuntu-24.04-arm"]'
               INCLUDE_WIN="true"
               ;;
             windows)
@@ -157,7 +157,7 @@ jobs:
               INCLUDE_WIN="false"
               ;;
             linux)
-              MATRIX_OS='["ubuntu-latest"]'
+              MATRIX_OS='["ubuntu-latest","ubuntu-24.04-arm"]'
               INCLUDE_WIN="false"
               ;;
             *)
@@ -376,11 +376,16 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.97.1
 
+      - name: Add macOS x86_64 Rust target
+        if: runner.os == 'macOS'
+        run: rustup target add --toolchain 1.97.1 x86_64-apple-darwin
+
       - name: Install dependencies
         run: npm ci
 
       # 插件一律下载到脚本的默认路径（$HOME/amice/），这样不用设 AMICE_PLUGIN_PATH
-      - name: Install LLVM 22 + amice plugin (Linux)
+      # 同时补齐 rpm / pacman / ALSA 打包与编译依赖（兼容 x64 与 arm64 两类 Linux runner）
+      - name: Install LLVM 22, amice plugin & Linux packaging tools
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -390,10 +395,22 @@ jobs:
           echo "deb http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-${AMICE_LLVM_VER} main" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y "llvm-${AMICE_LLVM_VER}"
+          sudo apt-get install -y \
+            "llvm-${AMICE_LLVM_VER}" \
+            rpm \
+            xz-utils \
+            libarchive-tools \
+            zstd \
+            libasound2-dev \
+            pkg-config
           mkdir -p "$HOME/amice"
+          if [ "${RUNNER_ARCH}" = "ARM64" ]; then
+            AMICE_LINUX_ARCH="arm64"
+          else
+            AMICE_LINUX_ARCH="x86_64"
+          fi
           curl -fL -o "$HOME/amice/libamice-llvm${AMICE_LLVM_VER}.so" \
-            "https://github.com/fuqiuluo/amice/releases/download/${AMICE_TAG}/libamice-llvm${AMICE_LLVM_VER}-linux-x86_64.so"
+            "https://github.com/fuqiuluo/amice/releases/download/${AMICE_TAG}/libamice-llvm${AMICE_LLVM_VER}-linux-${AMICE_LINUX_ARCH}.so"
 
       # 脚本会找 /opt/homebrew/opt/llvm@22/bin/{opt,llc,llvm-ar}（也可用 KUNYIN_LLVM_PREFIX 指过去）
       - name: Install LLVM 22 + amice plugin (macOS)
@@ -435,18 +452,42 @@ jobs:
           # 显式给值：否则仓库变量 KUNYIN_RUST_TOOLCHAIN 会顶掉脚本里的默认值
           KUNYIN_AMICE_TOOLCHAIN: "1.97.1"
 
+      # macOS Intel (x64)：在 Apple Silicon runner 上交叉产出 x86_64 bitcode，
+      # 复用宿主机 LLVM 22 + arm64 amice 插件加固后交叉链接为 darwin-x64.node
+      - name: Build native protocol addon (macOS x64, amice hardened)
+        if: runner.os == 'macOS'
+        run: node scripts/build-proto-native.mjs --amice --target x86_64-apple-darwin
+        env:
+          KUNYIN_APP_SERVER_PUB: ${{ secrets.KUNYIN_APP_SERVER_PUB }}
+          KUNYIN_APP_PROOF_SECRET: ${{ secrets.KUNYIN_APP_PROOF_SECRET }}
+          KUNYIN_APP_KEY_VER: ${{ secrets.KUNYIN_APP_KEY_VER || vars.KUNYIN_APP_KEY_VER || '1' }}
+          KUNYIN_APP_RELEASE: "1"
+          KUNYIN_AMICE_TOOLCHAIN: "1.97.1"
+
       # 卡住「静默退回普通模式」：ikun-proof-v1 是 session.rs 里的明文协议常量，
       # 加密后不该再出现在产物里（脚本的 WSL 分支自带这条检查，Linux/macOS 没有）
       - name: Verify amice obfuscation (Linux / macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          f=$(ls resources/native/kunyin_proto-*.node | head -1)
-          if strings -a "$f" | grep -Fq "ikun-proof-v1"; then
-            echo "::error::明文特征 ikun-proof-v1 仍在 $f，amice 没生效"
+          set -euo pipefail
+          shopt -s nullglob
+          files=(resources/native/kunyin_proto-*.node)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::未找到加固后的 kunyin_proto-*.node 产物"
             exit 1
           fi
-          echo "OK: $f 已加固"
+          for f in "${files[@]}"; do
+            if strings -a "$f" | grep -Fq "ikun-proof-v1"; then
+              echo "::error::明文特征 ikun-proof-v1 仍在 $f，amice 没生效"
+              exit 1
+            fi
+            echo "OK: $f 已加固"
+          done
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            test -f resources/native/kunyin_proto-darwin-arm64.node
+            test -f resources/native/kunyin_proto-darwin-x64.node
+          fi
 
       - name: Verify amice obfuscation (Windows)
         if: runner.os == 'Windows'
@@ -466,48 +507,97 @@ jobs:
       - name: Build renderer & main
         run: npm run build
 
-      - name: Package (Windows)
+      - name: Package (Windows x64)
         if: runner.os == 'Windows'
-        run: npx electron-builder --win nsis --x64 --publish never
+        run: npx electron-builder --win nsis portable 7z zip --x64 --publish never
 
-      - name: Package (macOS)
+      - name: Package (macOS arm64)
         if: runner.os == 'macOS'
-        run: npx electron-builder --mac dmg --arm64 --publish never
+        run: |
+          set -euo pipefail
+          node scripts/build-player-native.mjs
+          npx electron-builder --mac dmg zip --arm64 --publish never
         env:
           # CI 无签名证书，跳过签名（notarize 已关）
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        # snap 需要 snapcraft（GitHub runner 无），CI 只出 AppImage + deb
-        run: npx electron-builder --linux AppImage deb --x64 --publish never
+      - name: Package (macOS x64)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          node scripts/build-player-native.mjs --target x86_64-apple-darwin
+          rm -f node_modules/ffmpeg-static/ffmpeg
+          npm_config_arch=x64 node node_modules/ffmpeg-static/install.js
+          file node_modules/ffmpeg-static/ffmpeg | grep -q 'x86_64'
+          npx electron-builder --mac dmg zip --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
-      - name: Upload Windows installer
+      - name: Package (Linux x64)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        # snap 需要 snapcraft（GitHub runner 无）；先打包不写 resources/package-type 的 AppImage 与 tar.gz，
+        # 再复用 dist/linux-unpacked 顺序产出 deb / rpm / pacman，避免 package-type 污染绿色压缩包
+        run: |
+          set -euo pipefail
+          npx electron-builder --linux AppImage tar.gz --x64 --publish never
+          npx electron-builder --linux deb rpm pacman --x64 --prepackaged dist/linux-unpacked --publish never
+
+      - name: Package (Linux arm64)
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        # ARM64 runner 上旧版 appimage-12.0.1 工具链无 linux-arm64 mksquashfs；
+        # 先产出干净 tar.gz，再复用 dist/linux-arm64-unpacked 顺序产出 deb / rpm / pacman
+        run: |
+          set -euo pipefail
+          npx electron-builder --linux tar.gz --arm64 --publish never
+          npx electron-builder --linux deb rpm pacman --arm64 --prepackaged dist/linux-arm64-unpacked --publish never
+
+      - name: Upload Windows installers
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-installer-windows
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/*.7z
+            dist/*.zip
           retention-days: 30
           if-no-files-found: error
 
-      - name: Upload macOS installer
+      - name: Upload macOS installers
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-installer-macos
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*-mac.zip
           retention-days: 30
           if-no-files-found: error
 
-      - name: Upload Linux installers
-        if: runner.os == 'Linux'
+      - name: Upload Linux x64 installers
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-installer-linux
+          name: desktop-installer-linux-x64
           path: |
             dist/*.AppImage
             dist/*.deb
+            dist/*.rpm
+            dist/*.pacman
+            dist/*.tar.gz
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Linux arm64 installers
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installer-linux-arm64
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pacman
+            dist/*.tar.gz
           retention-days: 30
           if-no-files-found: error
 

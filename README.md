@@ -12,6 +12,7 @@
 | 类型 | 名称 | 用途 | 状态说明 |
 | --- | --- | --- | --- |
 | Secret | `SOURCE_REPO_TOKEN` | 拉取 `ikunshare/kunyin` 与 `ikunshare/kunyin-desktop` 私有源码（Fine-grained PAT，需开启两仓库 `Contents: Read`） | **需补充** |
+| Secret | `GITHUB_PACKAGES_TOKEN` | 拉取私有仓 `ikunshare/kunyin-player` 的 GitHub Packages（桌面端 npm `@ikunshare/kunyin-player*` 与 Android Maven `com.ikunshare:kunyin-player-android`，Classic PAT 需勾选 `read:packages`；未配置时自动回退 `GITHUB_TOKEN`） | **建议配置** |
 | Secret | `KEYSTORE_STORE_FILE_BASE64` | Android Release 签名证书 Base64 | **需补充** |
 | Secret | `KEYSTORE_STORE_FILE` | 签名证书文件名（如 `release.jks`，可选，默认 `release-keystore.jks`） | **按需补充** |
 | Secret | `KEYSTORE_KEY_ALIAS` | Android 签名 Alias | **需补充** |

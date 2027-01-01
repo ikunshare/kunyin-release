@@ -62,9 +62,11 @@ on:
     types:
       - release-desktop
 
-# GITHUB_TOKEN 需要 contents:write 才能创建或更新 Release 并上传资产
+# GITHUB_TOKEN 需要 contents:write 才能创建或更新 Release 并上传资产，
+# 需要 packages:read 作为未配置 GITHUB_PACKAGES_TOKEN 时的 GitHub Packages 回退权限
 permissions:
   contents: write
+  packages: read
 
 concurrency:
   group: desktop-${{ github.ref }}-${{ inputs.ref || github.event.client_payload.ref || 'default' }}
@@ -99,6 +101,7 @@ jobs:
         id: meta
         env:
           SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_REF: ${{ inputs.ref }}
@@ -117,6 +120,10 @@ jobs:
           if [ -z "${SOURCE_REPO_TOKEN:-}" ]; then
             echo "::error::缺少 Secret: SOURCE_REPO_TOKEN（需要拥有 ikunshare/kunyin-desktop 读取权限的 PAT）"
             exit 1
+          fi
+
+          if [ -z "${GITHUB_PACKAGES_TOKEN:-}" ]; then
+            echo "::warning::未配置 Secret: GITHUB_PACKAGES_TOKEN，拉取 @ikunshare/kunyin-player 将回退使用 GITHUB_TOKEN；若私有包报 401/404，请配置含 read:packages 权限的 Classic PAT 作为 GITHUB_PACKAGES_TOKEN"
           fi
 
           if [ "$EVENT_NAME" = "push" ]; then
@@ -358,6 +365,10 @@ jobs:
       matrix:
         os: ${{ fromJson(needs.prepare.outputs.matrix_os) }}
     runs-on: ${{ matrix.os }}
+    env:
+      # GitHub Packages (@ikunshare/kunyin-player*) 认证令牌：优先使用含 read:packages 的 Classic PAT，
+      # 未配置时自动回退 GITHUB_TOKEN（置于 job 级以同时覆盖 npm ci、npm run build 及 beforePack 跨架构 npm pack）
+      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
     steps:
       - name: Checkout private source (ikunshare/kunyin-desktop)
@@ -371,6 +382,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 25
+          registry-url: https://npm.pkg.github.com
+          scope: "@ikunshare"
           cache: npm
 
       # amice 模式会校验 rustc 的 LLVM 主版本必须等于 AMICE_LLVM_VER，不匹配直接失败，
@@ -386,7 +399,7 @@ jobs:
         run: npm ci
 
       # 插件一律下载到脚本的默认路径（$HOME/amice/），这样不用设 AMICE_PLUGIN_PATH
-      # 同时补齐 rpm / pacman / ALSA 打包与编译依赖（兼容 x64 与 arm64 两类 Linux runner）
+      # 同时补齐 rpm / pacman 打包依赖（兼容 x64 与 arm64 两类 Linux runner）
       - name: Install LLVM 22, amice plugin & Linux packaging tools
         if: runner.os == 'Linux'
         run: |
@@ -402,9 +415,7 @@ jobs:
             rpm \
             xz-utils \
             libarchive-tools \
-            zstd \
-            libasound2-dev \
-            pkg-config
+            zstd
           mkdir -p "$HOME/amice"
           if [ "${RUNNER_ARCH}" = "ARM64" ]; then
             AMICE_LINUX_ARCH="arm64"
@@ -515,23 +526,20 @@ jobs:
 
       - name: Package (macOS arm64)
         if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          node scripts/build-player-native.mjs
-          npx electron-builder --mac dmg zip --arm64 --publish never
+        run: npx electron-builder --mac dmg zip --arm64 --publish never
         env:
           # CI 无签名证书，跳过签名（notarize 已关）
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
       - name: Package (macOS x64)
         if: runner.os == 'macOS'
+        # beforePack.js 会按目标架构自动补齐 darwin-x64 的 ffmpeg-static 与 @ikunshare/kunyin-player-darwin-x64
+        # （依赖 job 级 NODE_AUTH_TOKEN 与 Setup Node 写入的 NPM_CONFIG_USERCONFIG）
         run: |
           set -euo pipefail
-          node scripts/build-player-native.mjs --target x86_64-apple-darwin
-          rm -f node_modules/ffmpeg-static/ffmpeg
-          npm_config_arch=x64 node node_modules/ffmpeg-static/install.js
-          file node_modules/ffmpeg-static/ffmpeg | grep -q 'x86_64'
           npx electron-builder --mac dmg zip --x64 --publish never
+          file node_modules/ffmpeg-static/ffmpeg | grep -q 'x86_64'
+          file node_modules/@ikunshare/kunyin-player-darwin-x64/kunyin_player.node | grep -q 'x86_64'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 

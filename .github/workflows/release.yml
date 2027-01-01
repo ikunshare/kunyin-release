@@ -50,6 +50,7 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
 jobs:
   android:

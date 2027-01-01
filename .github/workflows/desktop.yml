@@ -63,7 +63,7 @@ on:
       - release-desktop
 
 # GITHUB_TOKEN 需要 contents:write 才能创建或更新 Release 并上传资产，
-# 需要 packages:read 作为未配置 GITHUB_PACKAGES_TOKEN 时的 GitHub Packages 回退权限
+# 需要 packages:read 作为未配置 GH_PACKAGES_TOKEN 时的 GitHub Packages 回退权限
 permissions:
   contents: write
   packages: read
@@ -101,7 +101,7 @@ jobs:
         id: meta
         env:
           SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN }}
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_REF: ${{ inputs.ref }}
@@ -122,8 +122,8 @@ jobs:
             exit 1
           fi
 
-          if [ -z "${GITHUB_PACKAGES_TOKEN:-}" ]; then
-            echo "::warning::未配置 Secret: GITHUB_PACKAGES_TOKEN，拉取 @ikunshare/kunyin-player 将回退使用 GITHUB_TOKEN；若私有包报 401/404，请配置含 read:packages 权限的 Classic PAT 作为 GITHUB_PACKAGES_TOKEN"
+          if [ -z "${GH_PACKAGES_TOKEN:-}" ]; then
+            echo "::warning::未配置 Secret: GH_PACKAGES_TOKEN，拉取 @ikunshare/kunyin-player 将回退使用 GITHUB_TOKEN；若私有包报 401/404，请配置含 read:packages 权限的 Classic PAT 作为 GH_PACKAGES_TOKEN"
           fi
 
           if [ "$EVENT_NAME" = "push" ]; then
@@ -368,7 +368,7 @@ jobs:
     env:
       # GitHub Packages (@ikunshare/kunyin-player*) 认证令牌：优先使用含 read:packages 的 Classic PAT，
       # 未配置时自动回退 GITHUB_TOKEN（置于 job 级以同时覆盖 npm ci、npm run build 及 beforePack 跨架构 npm pack）
-      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+      NODE_AUTH_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
     steps:
       - name: Checkout private source (ikunshare/kunyin-desktop)

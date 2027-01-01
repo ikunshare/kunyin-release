@@ -87,7 +87,7 @@ jobs:
         id: meta
         env:
           SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN }}
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_STORE_FILE_BASE64 }}
           KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -114,8 +114,8 @@ jobs:
             exit 1
           fi
 
-          if [ -z "${GITHUB_PACKAGES_TOKEN:-}" ]; then
-            echo "::warning::未配置 Secret: GITHUB_PACKAGES_TOKEN，拉取 com.ikunshare:kunyin-player-android 将回退使用 GITHUB_TOKEN；若私有 Maven 包报 401/403，请配置含 read:packages 权限的 Classic PAT 作为 GITHUB_PACKAGES_TOKEN"
+          if [ -z "${GH_PACKAGES_TOKEN:-}" ]; then
+            echo "::warning::未配置 Secret: GH_PACKAGES_TOKEN，拉取 com.ikunshare:kunyin-player-android 将回退使用 GITHUB_TOKEN；若私有 Maven 包报 401/403，请配置含 read:packages 权限的 Classic PAT 作为 GH_PACKAGES_TOKEN"
           fi
 
           if [ "$EVENT_NAME" = "push" ]; then
@@ -393,8 +393,10 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
           OLLVM_ENABLED: ${{ env.OLLVM_ENABLED }}
           # GitHub Packages Maven (com.ikunshare:kunyin-player-android) 认证凭据，对应 settings.gradle.kts
+          # 同时注入 GH_PACKAGES_TOKEN 与 GITHUB_PACKAGES_TOKEN 以兼容新旧版本源码
           GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           KUNYIN_APP_KEY_VER: ${{ secrets.KUNYIN_APP_KEY_VER || vars.KUNYIN_APP_KEY_VER || '1' }}
           KUNYIN_APP_SERVER_PUB: ${{ secrets.KUNYIN_APP_SERVER_PUB }}
